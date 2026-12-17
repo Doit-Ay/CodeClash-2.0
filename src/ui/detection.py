@@ -170,17 +170,41 @@ def _handle_batch_images(model: YOLO, confidence: float) -> None:
 
 
 # ---------- Webcam ----------
-def _handle_webcam(model: YOLO, confidence: float) -> None:
-    if not _HAS_WEBRTC:
-        st.warning("Webcam support requires the `streamlit-webrtc` package.")
-        return
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_metered_ice_servers(app_name: str, api_key: str) -> list[dict[str, Any]]:
+    """Fetch fresh TURN/STUN credentials from Metered.ca if configured in st.secrets."""
+    import requests
+    resp = requests.get(
+        f"https://{app_name}.metered.live/api/v1/turn/credentials?apiKey={api_key}",
+        timeout=5,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    return data if isinstance(data, list) else []
 
-    st.info("Click **START** below to begin live detection. The stream may take a few seconds to connect.")
 
-    # Free TURN relay servers (Open Relay Project by Metered.ca)
-    # STUN-only fails on mobile/strict networks; TURN relays the video through a server
-    rtc_config = {"iceServers": [
-        {"urls": ["stun:stun.l.google.com:19302"]},
+def _get_ice_servers() -> list[dict[str, Any]]:
+    """Build ICE server list from st.secrets (if provided) with STUN/TURN fallbacks."""
+    stun_servers: list[dict[str, Any]] = [
+        {"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]},
+        {"urls": ["stun:stun.relay.metered.ca:80"]},
+    ]
+
+    try:
+        if "ICE_SERVERS" in st.secrets:
+            return list(st.secrets["ICE_SERVERS"])
+        if "METERED_APP_NAME" in st.secrets and "METERED_API_KEY" in st.secrets:
+            metered = _fetch_metered_ice_servers(
+                st.secrets["METERED_APP_NAME"],
+                st.secrets["METERED_API_KEY"],
+            )
+            if metered:
+                return stun_servers + metered
+    except Exception:
+        pass
+
+    # Fallback public Open Relay TURN servers (may be rate-limited on shared cloud hosts)
+    return stun_servers + [
         {
             "urls": "turn:global.relay.metered.ca:80",
             "username": "e8dd65b92aee3bfb5a801075",
@@ -201,11 +225,39 @@ def _handle_webcam(model: YOLO, confidence: float) -> None:
             "username": "e8dd65b92aee3bfb5a801075",
             "credential": "kJBNcsj6FULkRqvR",
         },
-    ]}
+    ]
+
+
+def _handle_webcam(model: YOLO, confidence: float) -> None:
+    cam_mode = st.radio(
+        "Webcam Mode",
+        ["Live Stream (WebRTC)", "Snapshot Camera (Fallback)"],
+        horizontal=True,
+    )
+
+    if cam_mode == "Snapshot Camera (Fallback)":
+        st.info("Take a photo with your camera to run detection, risk analysis, and feedback.")
+        cam_photo = st.camera_input("Capture from Webcam")
+        if cam_photo is not None:
+            _process_and_display_image(
+                model,
+                confidence,
+                cam_photo,
+                "webcam_snapshot.jpg",
+                f"cam_{cam_photo.size}_{hash(cam_photo.getvalue())}",
+            )
+        return
+
+    if not _HAS_WEBRTC:
+        st.warning("Live stream requires `streamlit-webrtc`. Use **Snapshot Camera (Fallback)** above.")
+        return
+
+    st.info("Click **START** below to begin live detection. If the connection times out on your network, switch to **Snapshot Camera (Fallback)** above.")
+
     webrtc_streamer(
         key="webcam-streamer",
         mode=WebRtcMode.SENDRECV,
-        rtc_configuration=rtc_config,
+        rtc_configuration={"iceServers": _get_ice_servers()},
         video_frame_callback=_VideoTransformer(model, confidence).recv,
         media_stream_constraints={
             "video": {
