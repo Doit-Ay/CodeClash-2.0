@@ -35,7 +35,7 @@ def display_object_gallery(image: Image.Image, results: Any, image_name: str) ->
         confidence = float(box.conf[0])
         meta = CLASS_META.get(class_name, {"icon": "📦", "label": class_name})
 
-        cropped = image.crop(xyxy)
+        cropped = image.crop(tuple(xyxy.tolist()))
         padded = pad_image_to_square(cropped)
 
         with cols[i % num_cols]:
