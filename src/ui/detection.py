@@ -211,7 +211,7 @@ def _fetch_metered_ice_servers(app_name: str, api_key: str) -> list[dict[str, An
     return data if isinstance(data, list) else []
 
 
-def _get_ice_servers() -> list[dict[str, Any]]:
+def _get_ice_servers() -> tuple[list[dict[str, Any]], str]:
     """Build ICE server list from st.secrets (if provided) with STUN/TURN fallbacks."""
     stun_servers: list[dict[str, Any]] = [
         {"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]},
@@ -220,16 +220,21 @@ def _get_ice_servers() -> list[dict[str, Any]]:
 
     try:
         if "ICE_SERVERS" in st.secrets:
-            return list(st.secrets["ICE_SERVERS"])
+            servers = list(st.secrets["ICE_SERVERS"])
+            return servers, f"Custom `ICE_SERVERS` ({len(servers)} entries)"
         if "METERED_APP_NAME" in st.secrets and "METERED_API_KEY" in st.secrets:
+            app_name = st.secrets["METERED_APP_NAME"]
             metered = _fetch_metered_ice_servers(
-                st.secrets["METERED_APP_NAME"],
+                app_name,
                 st.secrets["METERED_API_KEY"],
             )
             if metered:
-                return stun_servers + metered
-    except Exception:
-        pass
+                return metered, f"Metered TURN active (`{app_name}`, {len(metered)} ICE servers)"
+            return stun_servers, "Metered returned empty ICE list; using STUN only"
+    except Exception as exc:
+        status = f"Metered TURN lookup failed ({type(exc).__name__}); using public fallback"
+    else:
+        status = "Using public Open Relay fallback (add `METERED_APP_NAME` & `METERED_API_KEY` in Secrets)"
 
     # Fallback public Open Relay TURN servers (may be rate-limited on shared cloud hosts)
     return stun_servers + [
@@ -253,7 +258,7 @@ def _get_ice_servers() -> list[dict[str, Any]]:
             "username": "e8dd65b92aee3bfb5a801075",
             "credential": "kJBNcsj6FULkRqvR",
         },
-    ]
+    ], status
 
 
 def _handle_webcam(model: YOLO, confidence: float) -> None:
@@ -280,12 +285,14 @@ def _handle_webcam(model: YOLO, confidence: float) -> None:
         st.warning("Live stream requires `streamlit-webrtc`. Use **Snapshot Camera (Fallback)** above.")
         return
 
-    st.info("Click **START** below to begin live detection. If the connection times out on your network, switch to **Snapshot Camera (Fallback)** above.")
+    ice_servers, ice_status = _get_ice_servers()
+    st.info("Click **START** below to begin live detection. If WebRTC times out on your network, switch to **Snapshot Camera (Fallback)** above.")
+    st.caption(f"WebRTC ICE: {ice_status}")
 
     webrtc_streamer(
         key="webcam-streamer",
         mode=WebRtcMode.SENDRECV,
-        rtc_configuration={"iceServers": _get_ice_servers()},
+        rtc_configuration={"iceServers": ice_servers},
         video_frame_callback=_VideoTransformer(model, confidence).recv,
         media_stream_constraints={
             "video": {
