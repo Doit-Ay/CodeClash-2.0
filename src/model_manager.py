@@ -44,6 +44,9 @@ def get_model_versions() -> Dict[str, str]:
             version_name += " (Latest)"
         models[version_name] = path
 
+    if os.path.exists("yolo11n.pt"):
+        models["YOLO11n (General Real-World)"] = "yolo11n.pt"
+
     return models
 
 

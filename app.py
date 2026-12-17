@@ -73,7 +73,7 @@ def main() -> None:
             st.rerun()
 
         run_path = available_models[selected_name]
-        model_path = os.path.join(run_path, "weights", "best.pt")
+        model_path = run_path if run_path.endswith(".pt") else os.path.join(run_path, "weights", "best.pt")
 
         confidence = st.slider(
             "Confidence Threshold", 0.0, 1.0, 0.45, 0.05,

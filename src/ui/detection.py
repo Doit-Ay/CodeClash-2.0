@@ -27,16 +27,44 @@ except ImportError:
     _HAS_WEBRTC = False
 
 class _VideoTransformer:
-    """Processes video frames for real-time object detection."""
-    def __init__(self, model: YOLO, conf: float):
+    """Processes video frames for real-time object detection with frame skipping."""
+    def __init__(self, model: YOLO, conf: float, skip_frames: int = 3, imgsz: int = 320):
         self.model = model
         self.conf = conf
+        self.skip_frames = skip_frames
+        self.imgsz = imgsz
+        self._frame_idx = 0
+        self._cached_boxes: list[tuple[int, int, int, int, str]] = []
 
     def recv(self, frame):
         import av
         img = frame.to_ndarray(format="bgr24")
-        for r in self.model(img, conf=self.conf, stream=True, verbose=False):
-            img = r.plot()
+        self._frame_idx += 1
+
+        if self._frame_idx % self.skip_frames == 1 or not self._cached_boxes:
+            boxes: list[tuple[int, int, int, int, str]] = []
+            for r in self.model(img, conf=self.conf, imgsz=self.imgsz, stream=True, verbose=False):
+                if r.boxes is not None:
+                    for b in r.boxes:
+                        x1, y1, x2, y2 = map(int, b.xyxy[0].cpu().numpy())
+                        cls_name = r.names[int(b.cls[0])]
+                        score = float(b.conf[0])
+                        boxes.append((x1, y1, x2, y2, f"{cls_name} {score:.2f}"))
+            self._cached_boxes = boxes
+
+        for x1, y1, x2, y2, label in self._cached_boxes:
+            cv2.rectangle(img, (x1, y1), (x2, y2), (0, 212, 255), 2)
+            cv2.putText(
+                img,
+                label,
+                (x1, max(y1 - 8, 12)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (0, 212, 255),
+                2,
+                cv2.LINE_AA,
+            )
+
         return av.VideoFrame.from_ndarray(img, format="bgr24")
 
 # ---------- Public handlers ----------
@@ -261,8 +289,9 @@ def _handle_webcam(model: YOLO, confidence: float) -> None:
         video_frame_callback=_VideoTransformer(model, confidence).recv,
         media_stream_constraints={
             "video": {
-                "width": {"ideal": 640},
-                "height": {"ideal": 480},
+                "width": {"ideal": 480},
+                "height": {"ideal": 360},
+                "frameRate": {"ideal": 15, "max": 20},
             },
             "audio": False,
         },
